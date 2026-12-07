@@ -601,11 +601,11 @@ pub struct NsgiResponse {
     /// body that ends short of or runs past it as [`NSGI_RESPONSE_BODY_ERROR`]; absent a declared
     /// length it frames the response with whatever its protocol version provides.
     ///
-    /// A response to HEAD, and one whose status is 204 or 304, carries no content: the host
-    /// transmits none of the body and need not read it. A response to HEAD, or a 304, may still
-    /// declare the length its content would have had in a response to the same request made with
-    /// GET. The host leaves out any `content-length` a 101, a 204, or a 2xx response to CONNECT,
-    /// carries.
+    /// A response to HEAD, and one whose status is 204 or 304, carries no content: unless it
+    /// switches the exchange to a tunnel, the host transmits none of the body and need not read
+    /// it. A response to HEAD, or a 304, may still declare the length its content would have had
+    /// in a response to the same request made with GET. The host leaves out any `content-length` a
+    /// 101, a 204, or a 2xx response to CONNECT, carries.
     pub headers: *const NsgiHeader,
     pub headers_len: usize,
     /// Opaque application context pointer, possibly null. The host does not dereference or free
