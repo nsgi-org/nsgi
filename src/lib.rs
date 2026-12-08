@@ -589,7 +589,7 @@ pub struct NsgiResponse {
     /// HTTP status code of the final response (e.g. `200`, `404`).
     pub status: u16,
     /// Response headers, carrying a valid `content-length` when the application knows the body's
-    /// length. Null when `headers_len` is 0.
+    /// length, and never more than one. Null when `headers_len` is 0.
     ///
     /// They carry no header that governs the connection rather than the message: `connection`,
     /// `keep-alive`, `proxy-connection`, `te`, `transfer-encoding`, or, other than on a 101,
