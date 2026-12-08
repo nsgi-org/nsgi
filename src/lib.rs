@@ -605,8 +605,10 @@ pub struct NsgiResponse {
     /// A response to HEAD, and one whose status is 204 or 304, carries no content: unless it
     /// switches the exchange to a tunnel, the host transmits none of the body and need not read
     /// it. A response to HEAD may still declare the length a response to the same request made
-    /// with GET would have had, and a 304 the length a 200 to the same request would have had. The
-    /// host leaves out any `content-length` a 101, a 204, or a 2xx response to CONNECT, carries.
+    /// with GET would have had, and a 304 the length a 200 to the same request would have had. A
+    /// 205 that does not switch the exchange to a tunnel carries content of zero length (RFC 9110,
+    /// section 15.3.6), so the application's body yields no bytes. The host leaves out any
+    /// `content-length` a 101, a 204, or a 2xx response to CONNECT, carries.
     pub headers: *const NsgiHeader,
     pub headers_len: usize,
     /// Opaque application context pointer, possibly null. The host does not dereference or free
