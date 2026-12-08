@@ -578,7 +578,7 @@ pub type NsgiReadResponseTrailers = unsafe extern "C" fn(
 
 /// An HTTP response constructed by the application and passed to the host.
 ///
-/// A host answers 500 rather than transmitting a response whose fields break the [field validity rule](crate#field-validity), whose headers break the rules [`NsgiResponse::headers`] states, or a 101 that does not switch the exchange to a tunnel as [`NsgiReadTunnel`] describes.
+/// A host answers 500 rather than transmitting a response whose status breaks the rule [`NsgiResponse::status`] states, whose fields break the [field validity rule](crate#field-validity), or whose headers break the rules [`NsgiResponse::headers`] states.
 ///
 /// # Ownership
 /// The application owns all memory reachable through it or written by its callbacks, and the host
@@ -586,7 +586,8 @@ pub type NsgiReadResponseTrailers = unsafe extern "C" fn(
 /// callback describes. The host does not modify or free any field directly.
 #[repr(C)]
 pub struct NsgiResponse {
-    /// HTTP status code of the final response (e.g. `200`, `404`).
+    /// HTTP status code of the final response, in `200..=599`, or 101 for a response that switches
+    /// the exchange to a tunnel as [`NsgiReadTunnel`] describes.
     pub status: u16,
     /// Response headers, carrying a valid `content-length` when the application knows the body's
     /// length, and never more than one. Null when `headers_len` is 0.
