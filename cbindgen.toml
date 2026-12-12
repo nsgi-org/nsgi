@@ -1,0 +1,9 @@
+language = "C"
+include_guard = "NSGI_H"
+sys_includes = ["stddef.h", "stdint.h"]
+no_includes = true
+usize_is_size_t = true
+
+[export]
+# The crate has no extern "C" function, so name the types nothing else references.
+include = ["NsgiOpenConnection", "NsgiApp", "NsgiFreeResponse", "NsgiCloseConnection"]

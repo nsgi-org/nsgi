@@ -1,0 +1,918 @@
+#ifndef NSGI_H
+#define NSGI_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/**
+ * A scheme the host does not report.
+ */
+#define NSGI_SCHEME_UNKNOWN 0
+
+/**
+ * A plaintext `http` hop the host terminated.
+ */
+#define NSGI_SCHEME_HTTP 1
+
+/**
+ * A TLS `https` hop the host terminated.
+ */
+#define NSGI_SCHEME_HTTPS 2
+
+/**
+ * A scheme the host terminated but cannot represent here. A host reporting this supplies
+ * [`NsgiRequest::get_var`] and answers `request.scheme`.
+ */
+#define NSGI_SCHEME_OTHER 3
+
+/**
+ * An address the host cannot represent here, though the connection exists.
+ */
+#define NSGI_AF_UNSPEC 0
+
+/**
+ * An IPv4 address, carried in the first 4 bytes of [`NsgiAddr::octets`].
+ */
+#define NSGI_AF_INET 1
+
+/**
+ * An IPv6 address, carried in all 16 bytes of [`NsgiAddr::octets`].
+ */
+#define NSGI_AF_INET6 2
+
+/**
+ * A UNIX domain socket, named by [`NsgiAddr::path`].
+ */
+#define NSGI_AF_UNIX 3
+
+/**
+ * The [`NsgiRequest::content_length`] of a request that declares no length, such as a chunked
+ * request.
+ */
+#define NSGI_CONTENT_LENGTH_UNKNOWN UINT64_MAX
+
+/**
+ * [`NsgiGetVar`] found the variable. A zero `*out_value_len` means a known but empty value.
+ */
+#define NSGI_VAR_OK 0
+
+/**
+ * The host does not recognize the variable.
+ */
+#define NSGI_VAR_UNKNOWN 1
+
+/**
+ * The lookup failed.
+ */
+#define NSGI_VAR_ERROR -1
+
+/**
+ * A chunk is available. A zero-length chunk is not a legal success.
+ */
+#define NSGI_REQUEST_BODY_OK 0
+
+/**
+ * The body is complete; no further bytes will follow.
+ */
+#define NSGI_REQUEST_BODY_END 1
+
+/**
+ * No bytes are available at this moment, and more may follow; the host calls `wake` once that
+ * changes.
+ */
+#define NSGI_REQUEST_BODY_AGAIN 2
+
+/**
+ * The connection ended before the body was complete.
+ */
+#define NSGI_REQUEST_BODY_ERROR_TERMINATED -1
+
+/**
+ * The body or its trailer section was malformed.
+ */
+#define NSGI_REQUEST_BODY_ERROR_MALFORMED -2
+
+/**
+ * The body reached a limit the host enforces.
+ */
+#define NSGI_REQUEST_BODY_ERROR_TOO_LARGE -3
+
+/**
+ * The host's read timeout fired before the next chunk arrived.
+ */
+#define NSGI_REQUEST_BODY_ERROR_TIMEOUT -4
+
+/**
+ * The trailer section is available.
+ */
+#define NSGI_REQUEST_TRAILERS_OK 0
+
+/**
+ * [`NsgiRequest::read_body`] has not reported [`NSGI_REQUEST_BODY_END`].
+ */
+#define NSGI_REQUEST_TRAILERS_ERROR_INCOMPLETE -1
+
+/**
+ * A chunk is available. A zero-length chunk is not a legal success.
+ */
+#define NSGI_TUNNEL_OK 0
+
+/**
+ * The client closed its sending direction; no further bytes will follow.
+ */
+#define NSGI_TUNNEL_END 1
+
+/**
+ * No bytes are available at this moment, and more may follow; the host calls `wake` once that
+ * changes.
+ */
+#define NSGI_TUNNEL_AGAIN 2
+
+/**
+ * The exchange did not switch to a tunnel.
+ */
+#define NSGI_TUNNEL_ERROR_NOT_SWITCHED -1
+
+/**
+ * The tunnel was aborted, or the connection ended, before the client closed its sending direction.
+ */
+#define NSGI_TUNNEL_ERROR_TERMINATED -2
+
+/**
+ * The host's read timeout fired before the next chunk arrived.
+ */
+#define NSGI_TUNNEL_ERROR_TIMEOUT -3
+
+/**
+ * The host accepted the interim response and transmits it ahead of the final response.
+ */
+#define NSGI_INFORM_OK 0
+
+/**
+ * The host declined the interim response and transmits nothing for it.
+ */
+#define NSGI_INFORM_DECLINED 1
+
+/**
+ * The interim response is invalid, and the host transmits nothing for it.
+ */
+#define NSGI_INFORM_ERROR_INVALID -1
+
+/**
+ * The final response has already reached the host.
+ */
+#define NSGI_INFORM_ERROR_RESPONDED -2
+
+/**
+ * A chunk is available. A zero-length chunk is not a legal success.
+ */
+#define NSGI_RESPONSE_BODY_OK 0
+
+/**
+ * The body is complete; no further bytes will follow.
+ */
+#define NSGI_RESPONSE_BODY_END 1
+
+/**
+ * No bytes are available at this moment, and more may follow; the application calls `wake` once
+ * that changes.
+ */
+#define NSGI_RESPONSE_BODY_AGAIN 2
+
+/**
+ * The application failed and the body will not complete. The status code is already committed, so
+ * the host leaves the message incomplete rather than completing it.
+ */
+#define NSGI_RESPONSE_BODY_ERROR -1
+
+/**
+ * The trailer section is available.
+ */
+#define NSGI_RESPONSE_TRAILERS_OK 0
+
+/**
+ * The application failed and the trailer section will not complete. The host leaves the message
+ * incomplete as for [`NSGI_RESPONSE_BODY_ERROR`].
+ */
+#define NSGI_RESPONSE_TRAILERS_ERROR -1
+
+/**
+ * The response is in the response out-parameter and the request is complete.
+ */
+#define NSGI_HANDLE_DONE 0
+
+/**
+ * The application supplies the response later through [`NsgiRequest::respond`], and has left the
+ * response out-parameter untouched.
+ */
+#define NSGI_HANDLE_PENDING 1
+
+/**
+ * The canonical type signature of the application's connection open function.
+ *
+ * Every NSGI application provides a C ABI function with this signature:
+ *
+ * ```rust,ignore
+ * #[no_mangle]
+ * pub unsafe extern "C" fn nsgi_open_connection() -> *mut c_void { ... }
+ * ```
+ *
+ * The host calls it at most once for each transport connection it terminates. A host without
+ * transport connections treats each request as arriving on a connection of its own.
+ *
+ * # Ordering
+ * The call returns before any `nsgi_handle` call for a request on that connection begins. The host
+ * orders it so that state the application wrote during it is visible within every `nsgi_handle`
+ * and `nsgi_close_connection` call that receives the returned context.
+ */
+typedef void *(*NsgiOpenConnection)(void);
+
+/**
+ * A transport address in binary form.
+ *
+ * # Ownership
+ * These fields are borrowed from the host, and the application does not free them.
+ */
+typedef struct NsgiAddr {
+  /**
+   * One of the `NSGI_AF_*` constants.
+   */
+  uint8_t family;
+  /**
+   * Port in host byte order; 0 when not applicable. Note that `sockaddr_in::sin_port` is
+   * network byte order.
+   */
+  uint16_t port;
+  /**
+   * IPv6 zone index, as carried by `sockaddr_in6::sin6_scope_id`, meaningful only on the node
+   * that produced it. A host reports 0 for an address needing no zone.
+   */
+  uint32_t scope_id;
+  /**
+   * Address bytes in network byte order, IPv4 in the first 4; unused bytes are zero. The host
+   * unmaps IPv4-mapped IPv6 addresses (`::ffff:0:0/96`) to [`NSGI_AF_INET`].
+   */
+  uint8_t octets[16];
+  /**
+   * UNIX socket path bytes. Null unless `family` is [`NSGI_AF_UNIX`]; an unnamed socket has a
+   * `path_len` of 0.
+   */
+  const uint8_t *path;
+  size_t path_len;
+} NsgiAddr;
+
+/**
+ * A single HTTP header name/value pair.
+ *
+ * # Header names
+ * Names are lowercase in both directions: the host folds the names it delivers, and the
+ * application supplies folded names. Folding maps bytes `0x41..=0x5A` to `0x61..=0x7A` and leaves
+ * every other byte alone; values are unaffected. A host folds any uppercase name it receives
+ * before transmitting.
+ *
+ * Beyond case, a name is a token as RFC 9110 defines it: one or more ASCII digits, letters, or bytes among `` !#$%&'*+-.^_`|~ ``. A host treats a name breaking this rule as whatever carries it treats a field breaking the [field validity rule](crate#field-validity).
+ *
+ * # Header order
+ * An array of headers carries one header per entry, in message order. A host delivers each header
+ * it received as an entry of its own and transmits each entry it is supplied as a header of its
+ * own, combining none that share a name, except that it joins the `cookie` headers of an HTTP/2 or
+ * HTTP/3 request into one, separated by `; `, as RFC 9113 and RFC 9114 require.
+ *
+ * # Ownership
+ * Received from the host, these fields are borrowed, and the application does not free them.
+ * Supplied by the application, they are the application's own; the host never interprets or frees
+ * them, and static memory (e.g. `b"content-type"`) is as legal as heap.
+ */
+typedef struct NsgiHeader {
+  /**
+   * Header name bytes (e.g. `b"content-type"`).
+   */
+  const uint8_t *name;
+  size_t name_len;
+  /**
+   * Header value bytes (e.g. `b"text/plain"`); an empty value has a `value_len` of 0.
+   */
+  const uint8_t *value;
+  size_t value_len;
+} NsgiHeader;
+
+/**
+ * The canonical type signature of the host's variable lookup callback.
+ *
+ * Carries connection and server metadata such as `tls.version`, `tls.cipher`, `server.software`,
+ * `proxy_protocol.src_addr`. Names are lowercase ASCII, dot-separated, and compared bytewise.
+ *
+ * `host_ctx` is [`NsgiRequest::host_ctx`] passed back unchanged. On [`NSGI_VAR_OK`] the host
+ * writes a pointer and length borrowed for the duration of the `nsgi_handle` call, or, for a call
+ * made after that return, until the next `get_var` call for the same request and never beyond the
+ * return of the request's last `nsgi_free_response` call; on any other status the out-parameters
+ * are left untouched.
+ *
+ * The application may call it after handing over the response, on the window
+ * [`NsgiReadRequestBody`] describes.
+ *
+ * Returns one of the `NSGI_VAR_*` statuses. A host that cannot report a value meeting the [field validity rule](crate#field-validity) returns [`NSGI_VAR_ERROR`].
+ */
+typedef int32_t (*NsgiGetVar)(void *host_ctx,
+                              const uint8_t *name,
+                              size_t name_len,
+                              const uint8_t **out_value,
+                              size_t *out_value_len);
+
+/**
+ * The canonical type signature of the wakeup callback passed to a body or tunnel read callback.
+ *
+ * The application passes one to [`NsgiRequest::read_body`] and [`NsgiRequest::read_tunnel`], and
+ * the host one to [`NsgiResponse::read_body`], each with a `wake_ctx` it receives unchanged.
+ * `wake_ctx` is an opaque context pointer, possibly null, owned by whichever passed it; the other
+ * does not dereference or free it.
+ *
+ * A call tells whichever passed it that the stream can make progress. It schedules the next read
+ * call rather than making it, and does not wait on anything a read call may hold, since it may be
+ * called from within one.
+ */
+typedef void (*NsgiWake)(void *wake_ctx);
+
+/**
+ * The canonical type signature of the host's request body read callback.
+ *
+ * Delivers the request body as chunks borrowed from host memory, one per call, in the order the
+ * bytes arrived. `host_ctx` is [`NsgiRequest::host_ctx`] passed back unchanged. `wake` is the
+ * application's [`NsgiWake`], receiving `wake_ctx` unchanged, or `None` when the application wants
+ * none. On [`NSGI_REQUEST_BODY_OK`] the host writes the chunk pointer and length; on any other
+ * status the out-parameters are left untouched.
+ *
+ * Returns one of the `NSGI_REQUEST_BODY_*` statuses.
+ *
+ * # Chunk lifetime
+ * A chunk stays valid until the next call for the same request, and never beyond the return of
+ * `nsgi_handle`, for a call made during it, or of the request's last `nsgi_free_response` call.
+ * The application copies whatever it keeps past that point, such as a fragment spanning a chunk
+ * boundary. A call moves past the end of the current chunk rather than reading a requested number
+ * of bytes.
+ *
+ * # Terminal statuses
+ * Once [`NSGI_REQUEST_BODY_END`] or an error is reported, every later call reports that same
+ * status. A request carrying no body reports [`NSGI_REQUEST_BODY_END`] on the first call.
+ *
+ * # Wakeups
+ * A call passing a `wake` never waits for the body to make progress, meaning for a chunk, the end
+ * of the body or an error to become available, and reports [`NSGI_REQUEST_BODY_AGAIN`] instead. A
+ * call passing none waits.
+ *
+ * For every call reporting [`NSGI_REQUEST_BODY_AGAIN`], the host calls that call's `wake` exactly
+ * once, as soon as the body can make progress. The application can release `wake_ctx` within that
+ * call.
+ *
+ * # Ordering
+ * The `wake` call may come from any thread, including one the application did not create, and may
+ * precede the return reporting [`NSGI_REQUEST_BODY_AGAIN`]. It comes no later than the host
+ * reclaiming the request after [`NsgiCancel`] or calling the request's last `nsgi_free_response`.
+ *
+ * The application makes its next call only once `wake` has been called and the call reporting
+ * [`NSGI_REQUEST_BODY_AGAIN`] has returned, in whichever order. It orders that call after the
+ * `wake` call, so that state the host wrote before calling `wake` is visible within it.
+ *
+ * # Host obligations
+ * The host answers `Expect: 100-continue` on the first call and not before it.
+ *
+ * Handing over the response does not end the request body: the application may go on calling while
+ * the host reads the response, so that the two bodies stream independently, until the request's
+ * last `nsgi_free_response` call has returned, and makes no call after that. It may equally leave
+ * the body unread; once that return has happened, the host drains the remainder or closes the
+ * connection rather than parsing those bytes as a subsequent message.
+ */
+typedef int32_t (*NsgiReadRequestBody)(void *host_ctx,
+                                       void *wake_ctx,
+                                       NsgiWake wake,
+                                       const uint8_t **out_chunk,
+                                       size_t *out_chunk_len);
+
+/**
+ * The canonical type signature of the host's request trailers read callback.
+ *
+ * Delivers the request trailer section borrowed from host memory. `host_ctx` is
+ * [`NsgiRequest::host_ctx`] passed back unchanged. On [`NSGI_REQUEST_TRAILERS_OK`] the host writes
+ * the array pointer, null when the length is 0, and length, borrowed for the duration of the
+ * `nsgi_handle` call, or, for a call made after that return, until the next `read_trailers` call
+ * for the same request and never beyond the return of the request's last `nsgi_free_response`
+ * call; on any other status the out-parameters are left untouched.
+ *
+ * The application may call it after handing over the response, on the window
+ * [`NsgiReadRequestBody`] describes.
+ *
+ * Returns one of the `NSGI_REQUEST_TRAILERS_*` statuses. A host that received a trailer section breaking the [field validity rule](crate#field-validity) reports [`NSGI_REQUEST_BODY_ERROR_MALFORMED`] from [`NsgiRequest::read_body`].
+ */
+typedef int32_t (*NsgiReadRequestTrailers)(void *host_ctx,
+                                           const struct NsgiHeader **out_trailers,
+                                           size_t *out_trailers_len);
+
+/**
+ * The canonical type signature of the host's tunnel read callback.
+ *
+ * A final response can switch the exchange to a tunnel: a bidirectional byte stream that is no
+ * longer HTTP, such as a WebSocket. A 101 with an `upgrade` naming only protocols the request
+ * listed switches an HTTP/1.1 request carrying `upgrade`; HTTP/2 and HTTP/3 have no 101. A 2xx
+ * switches a CONNECT request on any version, including an extended CONNECT request, which carries
+ * [`NsgiRequest::protocol`].
+ *
+ * Delivers the bytes the client sends through the tunnel after the request message, as chunks
+ * borrowed from host memory, one per call, in the order the bytes arrived. The switching
+ * response's [`NsgiResponse::read_body`] supplies the bytes the host sends, and the request body
+ * still delivers the request's own content, of which a CONNECT request has none. `host_ctx` is
+ * [`NsgiRequest::host_ctx`] passed back unchanged. `wake` is the application's [`NsgiWake`],
+ * receiving `wake_ctx` unchanged, or `None` when the application wants none. On [`NSGI_TUNNEL_OK`]
+ * the host writes the chunk pointer and length; on any other status the out-parameters are left
+ * untouched.
+ *
+ * Returns one of the `NSGI_TUNNEL_*` statuses. The application may call it on the window
+ * [`NsgiReadRequestBody`] describes.
+ *
+ * # Chunk lifetime
+ * A chunk stays valid until the next call for the same request, and never beyond the return of the
+ * request's last `nsgi_free_response` call.
+ *
+ * # Terminal statuses
+ * Once [`NSGI_TUNNEL_END`] or an error is reported, every later call reports that same status.
+ *
+ * # Wakeups
+ * A call passing a `wake` never waits for the tunnel to make progress, meaning for a chunk, the
+ * client closing its sending direction or an error to become available, and reports
+ * [`NSGI_TUNNEL_AGAIN`] instead. A call passing none waits.
+ *
+ * Until the final response has reached the host, through the out-parameter or through
+ * [`NsgiRequest::respond`], the tunnel cannot make progress, so a call passing no `wake` before
+ * the application hands over the response waits on the application itself.
+ *
+ * For every call reporting [`NSGI_TUNNEL_AGAIN`], the host calls that call's `wake` exactly once,
+ * as soon as the tunnel can make progress. The application can release `wake_ctx` within that
+ * call.
+ *
+ * # Ordering
+ * The `wake` call may come from any thread, including one the application did not create, and may
+ * precede the return reporting [`NSGI_TUNNEL_AGAIN`]. It comes no later than the host reclaiming
+ * the request after [`NsgiCancel`] or calling the request's last `nsgi_free_response`.
+ *
+ * The application makes its next call only once `wake` has been called and the call reporting
+ * [`NSGI_TUNNEL_AGAIN`] has returned, in whichever order. It orders that call after the `wake`
+ * call, so that state the host wrote before calling `wake` is visible within it.
+ *
+ * # Host obligations
+ * Each direction closes on its own. [`NSGI_RESPONSE_BODY_END`] closes the host's sending
+ * direction, [`NSGI_TUNNEL_END`] reports that the client closed its own, and
+ * [`NSGI_RESPONSE_BODY_ERROR`] aborts both. The host defers the switching response's
+ * `nsgi_free_response` call until this callback has reported a terminal status, so the application
+ * can go on reading after closing its own direction. The host may instead abort the tunnel, and
+ * one the application stops reading is bounded by the host's idle timeout.
+ *
+ * A host passes a CONNECT request to the application only when configured to, and otherwise
+ * answers 501, so that an application answering every request with a 2xx does not switch one by
+ * accident.
+ *
+ * The host supplies whatever `connection` option the switch requires. A host switching an HTTP/1.1
+ * request whose `Expect: 100-continue` it has not answered transmits the 100 ahead of the 101. An
+ * HTTP/1.1 connection carries no request after a switch.
+ */
+typedef int32_t (*NsgiReadTunnel)(void *host_ctx,
+                                  void *wake_ctx,
+                                  NsgiWake wake,
+                                  const uint8_t **out_chunk,
+                                  size_t *out_chunk_len);
+
+/**
+ * The canonical type signature of the host's interim response callback.
+ *
+ * Carries an interim response, whose `status` is 1xx. `host_ctx` is [`NsgiRequest::host_ctx`]
+ * passed back unchanged. `headers` is null when `headers_len` is 0; the host leaves out any
+ * `content-length` it carries.
+ *
+ * Returns one of the `NSGI_INFORM_*` statuses. A host treats a status outside `100..=199`, a 101, which only a final response carries to switch to a tunnel (see [`NsgiReadTunnel`]), and an interim response breaking the [field validity rule](crate#field-validity) or carrying a header that governs the connection, as [`NsgiResponse::headers`] lists them, as [`NSGI_INFORM_ERROR_INVALID`]. A call made once the final response has reached the host, through the out-parameter or through [`NsgiRequest::respond`], reports [`NSGI_INFORM_ERROR_RESPONDED`].
+ *
+ * # Lifetimes
+ * The pointers address storage the application owns, borrowed for the duration of the call; the
+ * host copies whatever it keeps.
+ *
+ * # Ordering
+ * The call may come from any thread, including one the host did not create, and from within
+ * `nsgi_handle` on the thread running it. It comes no later than the return of the request's last
+ * `nsgi_free_response` call.
+ *
+ * # Host obligations
+ * The host transmits the interim responses it accepts in the order of the calls. It may decline
+ * any of them, and a call it discards reports [`NSGI_INFORM_DECLINED`].
+ */
+typedef int32_t (*NsgiInform)(void *host_ctx,
+                              uint16_t status,
+                              const struct NsgiHeader *headers,
+                              size_t headers_len);
+
+/**
+ * The canonical type signature of the application's response body read callback.
+ *
+ * Delivers the response body as chunks borrowed from application memory, one per call. `app_ctx`
+ * is [`NsgiResponse::app_ctx`] passed back unchanged. `wake` is the host's [`NsgiWake`], receiving
+ * `wake_ctx` unchanged, or `None` when the host wants none. On [`NSGI_RESPONSE_BODY_OK`] the
+ * application writes the chunk pointer and length; on any other status the out-parameters are left
+ * untouched.
+ *
+ * Returns one of the `NSGI_RESPONSE_BODY_*` statuses.
+ *
+ * # Chunk lifetime
+ * A chunk stays valid until the next call for the same response, and never beyond
+ * `nsgi_free_response`. A host that transmitted part of a chunk keeps the remainder by not calling
+ * again; one coalescing several chunks into a single write copies them.
+ *
+ * # Terminal statuses
+ * Once [`NSGI_RESPONSE_BODY_END`] or [`NSGI_RESPONSE_BODY_ERROR`] is reported, every later call
+ * reports that same status. A response carrying no body reports [`NSGI_RESPONSE_BODY_END`] on the
+ * first call.
+ *
+ * # Wakeups
+ * A call passing a `wake` never waits for the body to make progress, meaning for a chunk, the end
+ * of the body or an error to become available, and reports [`NSGI_RESPONSE_BODY_AGAIN`] instead. A
+ * call passing none waits.
+ *
+ * For every call reporting [`NSGI_RESPONSE_BODY_AGAIN`], the application calls that call's `wake`
+ * exactly once, as soon as the body can make progress. The host can release `wake_ctx` within that
+ * call.
+ *
+ * # Ordering
+ * A call may come from a thread other than the one that ran `nsgi_handle`.
+ *
+ * The `wake` call may come from any thread, including one the host did not create, and may precede
+ * the return reporting [`NSGI_RESPONSE_BODY_AGAIN`]. It comes no later than the return of
+ * `nsgi_free_response` for the response.
+ *
+ * The host makes its next call only once `wake` has been called and the call reporting
+ * [`NSGI_RESPONSE_BODY_AGAIN`] has returned, in whichever order. It orders that call after the
+ * `wake` call, so that state the application wrote before calling `wake` is visible within it.
+ *
+ * # Host obligations
+ * A host unable to accept more bytes at this moment stops calling until it can, which is the whole
+ * of backpressure. It may instead stop permanently and go straight to `nsgi_free_response`;
+ * abandonment carries no status. A callback that neither yields nor completes is bounded by the
+ * host's idle timeout.
+ *
+ * The host may transmit the status code and header section as soon as the response reaches it.
+ */
+typedef int32_t (*NsgiReadResponseBody)(void *app_ctx,
+                                        void *wake_ctx,
+                                        NsgiWake wake,
+                                        const uint8_t **out_chunk,
+                                        size_t *out_chunk_len);
+
+/**
+ * The canonical type signature of the application's response trailers read callback.
+ *
+ * Delivers the response trailer section borrowed from application memory. `app_ctx` is
+ * [`NsgiResponse::app_ctx`] passed back unchanged. On [`NSGI_RESPONSE_TRAILERS_OK`] the
+ * application writes the array pointer, null when the length is 0, and length; on any other status
+ * the out-parameters are left untouched.
+ *
+ * Returns one of the `NSGI_RESPONSE_TRAILERS_*` statuses. A host treats a trailer section breaking the [field validity rule](crate#field-validity) as [`NSGI_RESPONSE_TRAILERS_ERROR`]. The application answers without waiting, so it reports [`NSGI_RESPONSE_BODY_END`] only once the trailer section is ready.
+ *
+ * The host calls it at most once, and only when the message framing can carry a trailer section.
+ *
+ * # Ordering
+ * The call comes after the [`NsgiResponse::read_body`] call reporting [`NSGI_RESPONSE_BODY_END`]
+ * has returned, and the host orders it so that state the application wrote during that call is
+ * visible within it.
+ */
+typedef int32_t (*NsgiReadResponseTrailers)(void *app_ctx,
+                                            const struct NsgiHeader **out_trailers,
+                                            size_t *out_trailers_len);
+
+/**
+ * An HTTP response constructed by the application and passed to the host.
+ *
+ * A host answers 500 rather than transmitting a response whose status breaks the rule [`NsgiResponse::status`] states, whose fields break the [field validity rule](crate#field-validity), or whose headers break the rules [`NsgiResponse::headers`] states.
+ *
+ * # Ownership
+ * The application owns all memory reachable through it or written by its callbacks, and the host
+ * borrows it until the `nsgi_free_response` call that releases it, or on a narrower window the
+ * callback describes. The host does not modify or free any field directly.
+ */
+typedef struct NsgiResponse {
+  /**
+   * HTTP status code of the final response, in `200..=599`, or 101 for a response that switches
+   * the exchange to a tunnel as [`NsgiReadTunnel`] describes.
+   */
+  uint16_t status;
+  /**
+   * Response headers, carrying a valid `content-length` when the application knows the body's
+   * length, and never more than one. Null when `headers_len` is 0.
+   *
+   * They carry no header that governs the connection rather than the message: `connection`,
+   * `keep-alive`, `proxy-connection`, `te`, `transfer-encoding`, or, other than on a 101,
+   * `upgrade`. The host supplies whatever of these its connection needs.
+   *
+   * A transfer coding frames the connection the host terminated, and chunk boundaries are not
+   * message framing. A host transmits a declared length as given, other than one it leaves out
+   * as below, and, for a response carrying content, holds the application to it, treating a
+   * body that ends short of or runs past it as [`NSGI_RESPONSE_BODY_ERROR`]; absent a declared
+   * length it frames the response with whatever its protocol version provides.
+   *
+   * A response to HEAD, and one whose status is 204 or 304, carries no content: unless it
+   * switches the exchange to a tunnel, the host transmits none of the body and need not read
+   * it. A response to HEAD may still declare the length a response to the same request made
+   * with GET would have had, and a 304 the length a 200 to the same request would have had. A
+   * 205 that does not switch the exchange to a tunnel carries content of zero length (RFC 9110,
+   * section 15.3.6), so the application's body yields no bytes. The host leaves out any
+   * `content-length` a 101, a 204, or a 2xx response to CONNECT, carries.
+   */
+  const struct NsgiHeader *headers;
+  size_t headers_len;
+  /**
+   * Opaque application context pointer, possibly null. The host does not dereference or free
+   * this.
+   */
+  void *app_ctx;
+  /**
+   * Response body delivery, receiving `app_ctx` unchanged. The application supplies it for
+   * every response, including one that carries no body. For a response switching the exchange
+   * to a tunnel, it supplies the bytes the host sends through the tunnel after the header
+   * section (see [`NsgiReadTunnel`]).
+   */
+  NsgiReadResponseBody read_body;
+  /**
+   * Response trailers delivery, receiving `app_ctx` unchanged. `None` when the application
+   * sends no trailer section.
+   */
+  NsgiReadResponseTrailers read_trailers;
+} NsgiResponse;
+
+/**
+ * The canonical type signature of the host's response completion callback.
+ *
+ * Carries the response for a request whose `nsgi_handle` call returned [`NSGI_HANDLE_PENDING`].
+ * `host_ctx` is [`NsgiRequest::host_ctx`] passed back unchanged. The application calls it exactly
+ * once for every such request, and never for one it answered through the out-parameter.
+ *
+ * # Lifetimes
+ * The pointer addresses storage the application owns, borrowed for the duration of the call; the
+ * host copies whatever it keeps.
+ *
+ * # Ordering
+ * The call may come from any thread, including one the host did not create, and may precede
+ * `nsgi_handle` returning [`NSGI_HANDLE_PENDING`], which the host waits for before treating the
+ * response as available. It does not come from within `nsgi_handle` on the thread running it,
+ * where the application answers through the out-parameter instead, nor from within [`NsgiCancel`].
+ *
+ * The host orders the call so that state the application wrote before making it is visible to the
+ * thread that afterwards reads the response and calls its callbacks.
+ *
+ * # Host obligations
+ * An application that both made this call and returned [`NSGI_HANDLE_DONE`] produces two
+ * responses: the host transmits the one in the out-parameter and passes the other to
+ * `nsgi_free_response` without transmitting it.
+ */
+typedef void (*NsgiRespond)(void *host_ctx, const struct NsgiResponse *res);
+
+/**
+ * An HTTP request constructed by the host and passed to the application.
+ *
+ * A host rejects a request whose fields break the [field validity rule](crate#field-validity), with 400 unless a more suitable status applies.
+ *
+ * # Ownership
+ * Every pointer field is borrowed from the host for the duration of the `nsgi_handle` call. The
+ * application does not free any of them. What a callback writes is borrowed on the window that
+ * callback describes.
+ */
+typedef struct NsgiRequest {
+  /**
+   * One of the `NSGI_SCHEME_*` constants. Describes the hop the host itself terminated; never
+   * derived from `X-Forwarded-Proto`.
+   */
+  uint8_t scheme;
+  /**
+   * HTTP major version, 0 when the version is unknown.
+   */
+  uint8_t http_version_major;
+  /**
+   * HTTP minor version, 0 when the version is unknown or has no minor part.
+   */
+  uint8_t http_version_minor;
+  /**
+   * The transport peer that opened the connection. Null when the host has no peer. Never
+   * derived from `X-Forwarded-For` or `Forwarded`.
+   */
+  const struct NsgiAddr *peer;
+  /**
+   * The local address the connection was accepted on. Null when the host has none.
+   */
+  const struct NsgiAddr *local;
+  /**
+   * Opaque application connection context pointer, possibly null, returned by
+   * `nsgi_open_connection` for the connection the request arrived on. The host does not
+   * dereference or free this.
+   */
+  void *connection_ctx;
+  /**
+   * HTTP method bytes (e.g. `b"GET"`). The method is a token as RFC 9110 defines it.
+   */
+  const uint8_t *method;
+  size_t method_len;
+  /**
+   * `:protocol` pseudo-header bytes as received (e.g. `b"websocket"`), carried by an extended
+   * CONNECT request. Null when the request carries none. Only a host that has enabled extended
+   * CONNECT, by sending `SETTINGS_ENABLE_CONNECT_PROTOCOL`, accepts such a request.
+   */
+  const uint8_t *protocol;
+  size_t protocol_len;
+  /**
+   * Authority component bytes, as received and including any port. Taken from the request
+   * target when it is in absolute or authority form, otherwise from `:authority` or `Host`. A
+   * host rejects a request whose authority is not of the form `host [ ":" port ]` that RFC 3986
+   * defines, including one carrying the deprecated userinfo subcomponent. Null when the request
+   * conveys no authority.
+   */
+  const uint8_t *authority;
+  size_t authority_len;
+  /**
+   * Path component bytes as received (e.g. `b"/api/v1"`); a host does not percent-decode or
+   * remove dot segments. A target in asterisk form has a path of `b"*"`, and one in absolute
+   * form with an empty path has `b"*"` for an OPTIONS request with no query component and
+   * `b"/"` otherwise. A target in authority form has a null path and a `path_len` of 0.
+   */
+  const uint8_t *path;
+  size_t path_len;
+  /**
+   * Query component bytes as received; a host does not percent-decode. The `?` delimiter is
+   * excluded. Null when `query_len` is 0.
+   */
+  const uint8_t *query;
+  size_t query_len;
+  /**
+   * Request headers, carrying no `host` (reported through `authority`), no `content-length`
+   * (through `content_length`), no `transfer-encoding` (already decoded), and no pseudo-header.
+   * Null when `headers_len` is 0.
+   */
+  const struct NsgiHeader *headers;
+  size_t headers_len;
+  /**
+   * The body length the request declared, or [`NSGI_CONTENT_LENGTH_UNKNOWN`] when it declared
+   * none; a host rejects a request declaring that length. A client may declare a length and
+   * stop sending short of it. A host accepting a request that declares both a length and a
+   * transfer coding reports the length unknown.
+   */
+  uint64_t content_length;
+  /**
+   * Opaque host context pointer, possibly null. The application does not dereference or free
+   * this.
+   */
+  void *host_ctx;
+  /**
+   * Host variable lookup, receiving `host_ctx` unchanged. `None` when the host supplies no
+   * variables.
+   */
+  NsgiGetVar get_var;
+  /**
+   * Request body delivery, receiving `host_ctx` unchanged. The host supplies it for every
+   * request, including one that carries no body.
+   */
+  NsgiReadRequestBody read_body;
+  /**
+   * Request trailers delivery, receiving `host_ctx` unchanged. The host supplies it for every
+   * request, including one that carries no trailer section.
+   */
+  NsgiReadRequestTrailers read_trailers;
+  /**
+   * Tunnel delivery, receiving `host_ctx` unchanged. The host supplies it for every request,
+   * including one that cannot switch to a tunnel.
+   */
+  NsgiReadTunnel read_tunnel;
+  /**
+   * Interim response delivery, receiving `host_ctx` unchanged. The host supplies it for every
+   * request.
+   */
+  NsgiInform inform;
+  /**
+   * Response completion, receiving `host_ctx` unchanged. The host supplies it for every
+   * request.
+   */
+  NsgiRespond respond;
+} NsgiRequest;
+
+/**
+ * The canonical type signature of the application's cancellation callback.
+ *
+ * The host calls it at most once, when it has stopped wanting the response. `cancel_ctx` is
+ * [`NsgiPending::cancel_ctx`] passed back unchanged.
+ *
+ * The application still calls [`NsgiRequest::respond`] in every case, and the host discards the
+ * response to a request it has abandoned. The request's handles keep their meanings after the call
+ * and report their own errors. Nothing reaches `cancel_ctx` once `respond` has returned, so that
+ * is where the application releases it.
+ *
+ * # Ordering
+ * The call never comes before `nsgi_handle` has returned [`NSGI_HANDLE_PENDING`]; a host that
+ * detected the condition earlier makes it once that return has happened.
+ *
+ * It never runs concurrently with the request's `respond` call and never follows one, so a
+ * `respond` call may be waiting on it: it does not wait on anything that path holds, and does not
+ * itself call `respond`.
+ *
+ * The host orders the call so that state the host wrote before making it is visible within it.
+ * Against the application's own work on the request it is not ordered at all.
+ *
+ * # Host obligations
+ * A host may reclaim a canceled request once this call has returned, after which a `respond` call
+ * naming that request, or any other call naming it, is discarded rather than undefined. Reclaiming
+ * requires that no value the host has presented as `host_ctx` name a different request while the
+ * application may still hold it.
+ */
+typedef void (*NsgiCancel)(void *cancel_ctx);
+
+/**
+ * The application's registration for cancellation notice, written on [`NSGI_HANDLE_PENDING`].
+ *
+ * The host initializes it to no cancellation before calling `nsgi_handle`, so an application
+ * wanting none leaves it untouched. It is the only out-parameter the host writes before the call.
+ */
+typedef struct NsgiPending {
+  /**
+   * Opaque application context pointer, possibly null. The host does not dereference or free
+   * this.
+   */
+  void *cancel_ctx;
+  /**
+   * Cancellation notice, receiving `cancel_ctx` unchanged. `None` when the application wants
+   * none.
+   */
+  NsgiCancel cancel;
+} NsgiPending;
+
+/**
+ * The canonical type signature of the application's entry point.
+ *
+ * Every NSGI application provides a C ABI function with this signature:
+ *
+ * ```rust,ignore
+ * #[no_mangle]
+ * pub unsafe extern "C" fn nsgi_handle(
+ *     req: *const NsgiRequest,
+ *     out_res: *mut NsgiResponse,
+ *     out_pending: *mut NsgiPending,
+ * ) -> i32 { ... }
+ * ```
+ *
+ * Returns one of the `NSGI_HANDLE_*` statuses. An application that fails answers with a response
+ * rather than a status.
+ *
+ * # Lifetimes
+ * `req` addresses storage the host owns; the application does not free it, and does not hold
+ * references to it or any of its fields after returning, whichever status it returns.
+ * `connection_ctx`, `host_ctx` and the callbacks are values rather than borrowed memory, so an
+ * application that copied them out goes on using them afterwards.
+ */
+typedef int32_t (*NsgiApp)(const struct NsgiRequest *req,
+                           struct NsgiResponse *out_res,
+                           struct NsgiPending *out_pending);
+
+/**
+ * The canonical type signature of the application's response cleanup function.
+ *
+ * Every NSGI application provides a C ABI function with this signature:
+ *
+ * ```rust,ignore
+ * #[no_mangle]
+ * pub unsafe extern "C" fn nsgi_free_response(res: *const NsgiResponse) { ... }
+ * ```
+ *
+ * The host calls it exactly once for every response the application handed over, through either
+ * path and including one carried by a [`NsgiRequest::respond`] call the host discarded, so the
+ * application can release whatever it allocated.
+ *
+ * # Lifetimes
+ * The pointer addresses storage the host owns, borrowed for the duration of the call: the
+ * application releases what the fields point to, not the storage the pointer addresses, and does
+ * not retain the pointer past the return.
+ *
+ * # Ordering
+ * The call comes after the last call to a callback the response carries and never concurrently
+ * with one, whether or not the response reached completion. The request's last call begins only
+ * once no call made on the window [`NsgiReadRequestBody`] describes is in progress.
+ */
+typedef void (*NsgiFreeResponse)(const struct NsgiResponse*);
+
+/**
+ * The canonical type signature of the application's connection close function.
+ *
+ * Every NSGI application provides a C ABI function with this signature:
+ *
+ * ```rust,ignore
+ * #[no_mangle]
+ * pub unsafe extern "C" fn nsgi_close_connection(connection_ctx: *mut c_void) { ... }
+ * ```
+ *
+ * The host calls it once for each `nsgi_open_connection` call. `connection_ctx` is the value
+ * `nsgi_open_connection` returned, passed back unchanged.
+ *
+ * # Ordering
+ * The call begins only once the connection has delivered its last request and every `nsgi_handle`
+ * and `nsgi_free_response` call for its requests has returned. The host orders it so that state
+ * the application wrote during those calls is visible within it.
+ */
+typedef void (*NsgiCloseConnection)(void *connection_ctx);
+
+#endif  /* NSGI_H */

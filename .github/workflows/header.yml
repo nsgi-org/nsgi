@@ -1,0 +1,14 @@
+name: Header
+
+on:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check that nsgi.h is generated from src/lib.rs
+        run: cargo test --test header
+      - name: Check that nsgi.h compiles as C
+        run: cc -std=c99 -pedantic-errors -fsyntax-only -x c nsgi.h
