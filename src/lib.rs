@@ -39,6 +39,8 @@
 
 use core::ffi::c_void;
 
+// cbindgen mistranslates `Option<Alias>` (mozilla/cbindgen#326), so aliases hold the `Option`.
+
 /// A scheme the host does not report.
 pub const NSGI_SCHEME_UNKNOWN: u8 = 0;
 /// A plaintext `http` hop the host terminated.
@@ -137,13 +139,15 @@ pub const NSGI_VAR_ERROR: i32 = -1;
 /// [`NsgiReadRequestBody`] describes.
 ///
 /// Returns one of the `NSGI_VAR_*` statuses. A host that cannot report a value meeting the [field validity rule](crate#field-validity) returns [`NSGI_VAR_ERROR`].
-pub type NsgiGetVar = unsafe extern "C" fn(
-    host_ctx: *mut c_void,
-    name: *const u8,
-    name_len: usize,
-    out_value: *mut *const u8,
-    out_value_len: *mut usize,
-) -> i32;
+pub type NsgiGetVar = Option<
+    unsafe extern "C" fn(
+        host_ctx: *mut c_void,
+        name: *const u8,
+        name_len: usize,
+        out_value: *mut *const u8,
+        out_value_len: *mut usize,
+    ) -> i32,
+>;
 
 /// The canonical type signature of the wakeup callback passed to a body or tunnel read callback.
 ///
@@ -155,7 +159,7 @@ pub type NsgiGetVar = unsafe extern "C" fn(
 /// A call tells whichever passed it that the stream can make progress. It schedules the next read
 /// call rather than making it, and does not wait on anything a read call may hold, since it may be
 /// called from within one.
-pub type NsgiWake = unsafe extern "C" fn(wake_ctx: *mut c_void);
+pub type NsgiWake = Option<unsafe extern "C" fn(wake_ctx: *mut c_void)>;
 
 /// A chunk is available. A zero-length chunk is not a legal success.
 pub const NSGI_REQUEST_BODY_OK: i32 = 0;
@@ -223,7 +227,7 @@ pub const NSGI_REQUEST_BODY_ERROR_TIMEOUT: i32 = -4;
 pub type NsgiReadRequestBody = unsafe extern "C" fn(
     host_ctx: *mut c_void,
     wake_ctx: *mut c_void,
-    wake: Option<NsgiWake>,
+    wake: NsgiWake,
     out_chunk: *mut *const u8,
     out_chunk_len: *mut usize,
 ) -> i32;
@@ -333,7 +337,7 @@ pub const NSGI_TUNNEL_ERROR_TIMEOUT: i32 = -3;
 pub type NsgiReadTunnel = unsafe extern "C" fn(
     host_ctx: *mut c_void,
     wake_ctx: *mut c_void,
-    wake: Option<NsgiWake>,
+    wake: NsgiWake,
     out_chunk: *mut *const u8,
     out_chunk_len: *mut usize,
 ) -> i32;
@@ -465,7 +469,7 @@ pub struct NsgiRequest {
     pub host_ctx: *mut c_void,
     /// Host variable lookup, receiving `host_ctx` unchanged. `None` when the host supplies no
     /// variables.
-    pub get_var: Option<NsgiGetVar>,
+    pub get_var: NsgiGetVar,
     /// Request body delivery, receiving `host_ctx` unchanged. The host supplies it for every
     /// request, including one that carries no body.
     pub read_body: NsgiReadRequestBody,
@@ -544,7 +548,7 @@ pub const NSGI_RESPONSE_BODY_ERROR: i32 = -1;
 pub type NsgiReadResponseBody = unsafe extern "C" fn(
     app_ctx: *mut c_void,
     wake_ctx: *mut c_void,
-    wake: Option<NsgiWake>,
+    wake: NsgiWake,
     out_chunk: *mut *const u8,
     out_chunk_len: *mut usize,
 ) -> i32;
@@ -570,11 +574,13 @@ pub const NSGI_RESPONSE_TRAILERS_ERROR: i32 = -1;
 /// The call comes after the [`NsgiResponse::read_body`] call reporting [`NSGI_RESPONSE_BODY_END`]
 /// has returned, and the host orders it so that state the application wrote during that call is
 /// visible within it.
-pub type NsgiReadResponseTrailers = unsafe extern "C" fn(
-    app_ctx: *mut c_void,
-    out_trailers: *mut *const NsgiHeader,
-    out_trailers_len: *mut usize,
-) -> i32;
+pub type NsgiReadResponseTrailers = Option<
+    unsafe extern "C" fn(
+        app_ctx: *mut c_void,
+        out_trailers: *mut *const NsgiHeader,
+        out_trailers_len: *mut usize,
+    ) -> i32,
+>;
 
 /// An HTTP response constructed by the application and passed to the host.
 ///
@@ -621,7 +627,7 @@ pub struct NsgiResponse {
     pub read_body: NsgiReadResponseBody,
     /// Response trailers delivery, receiving `app_ctx` unchanged. `None` when the application
     /// sends no trailer section.
-    pub read_trailers: Option<NsgiReadResponseTrailers>,
+    pub read_trailers: NsgiReadResponseTrailers,
 }
 
 /// The canonical type signature of the application's connection open function.
@@ -674,7 +680,7 @@ pub const NSGI_HANDLE_PENDING: i32 = 1;
 /// naming that request, or any other call naming it, is discarded rather than undefined. Reclaiming
 /// requires that no value the host has presented as `host_ctx` name a different request while the
 /// application may still hold it.
-pub type NsgiCancel = unsafe extern "C" fn(cancel_ctx: *mut c_void);
+pub type NsgiCancel = Option<unsafe extern "C" fn(cancel_ctx: *mut c_void)>;
 
 /// The application's registration for cancellation notice, written on [`NSGI_HANDLE_PENDING`].
 ///
@@ -687,7 +693,7 @@ pub struct NsgiPending {
     pub cancel_ctx: *mut c_void,
     /// Cancellation notice, receiving `cancel_ctx` unchanged. `None` when the application wants
     /// none.
-    pub cancel: Option<NsgiCancel>,
+    pub cancel: NsgiCancel,
 }
 
 /// The canonical type signature of the application's entry point.
