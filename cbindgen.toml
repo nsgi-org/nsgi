@@ -6,4 +6,4 @@ usize_is_size_t = true
 
 [export]
 # The crate has no extern "C" function, so name the types nothing else references.
-include = ["NsgiOpenConnection", "NsgiApp", "NsgiFreeResponse", "NsgiCloseConnection"]
+include = ["NsgiOpenMount", "NsgiOpenConnection", "NsgiApp", "NsgiFreeResponse", "NsgiCloseConnection", "NsgiCloseMount"]

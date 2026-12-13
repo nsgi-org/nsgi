@@ -182,6 +182,16 @@
 #define NSGI_RESPONSE_TRAILERS_ERROR -1
 
 /**
+ * The application accepted the mount and wrote its context.
+ */
+#define NSGI_OPEN_MOUNT_OK 0
+
+/**
+ * The application refused the mount, and the host makes no other call for it.
+ */
+#define NSGI_OPEN_MOUNT_ERROR -1
+
+/**
  * The response is in the response out-parameter and the request is complete.
  */
 #define NSGI_HANDLE_DONE 0
@@ -193,24 +203,82 @@
 #define NSGI_HANDLE_PENDING 1
 
 /**
+ * A single mount setting name/value pair.
+ *
+ * Carries a setting of a mount, which [`NsgiOpenMount`] receives. Names are lowercase ASCII, dot-separated, and compared bytewise. A host does not call `nsgi_open_mount` for a mount with a setting whose name breaks this rule or whose value breaks the [field validity rule](crate#field-validity).
+ *
+ * # Ownership
+ * These fields are borrowed from the host, and the application does not free them.
+ */
+typedef struct NsgiSetting {
+  /**
+   * Setting name bytes.
+   */
+  const uint8_t *name;
+  size_t name_len;
+  /**
+   * Setting value bytes; an empty value has a `value_len` of 0.
+   */
+  const uint8_t *value;
+  size_t value_len;
+} NsgiSetting;
+
+/**
+ * The canonical type signature of the application's mount open function.
+ *
+ * Every NSGI application provides a C ABI function with this signature:
+ *
+ * ```rust,ignore
+ * #[no_mangle]
+ * pub unsafe extern "C" fn nsgi_open_mount(
+ *     settings: *const NsgiSetting,
+ *     settings_len: usize,
+ *     out_mount_ctx: *mut *mut c_void,
+ * ) -> i32 { ... }
+ * ```
+ *
+ * The host calls it once for each mount, a place in its configuration that serves requests through
+ * the application, before any other call for that mount. A host without mounts treats the
+ * application as mounted once. `settings` carries the mount's settings, each name at most once,
+ * and is null when `settings_len` is 0. On [`NSGI_OPEN_MOUNT_OK`] the application writes an opaque
+ * mount context pointer, possibly null, which the host does not dereference or free; on any other
+ * status the out-parameter is left untouched.
+ *
+ * Returns one of the `NSGI_OPEN_MOUNT_*` statuses.
+ *
+ * # Lifetimes
+ * The pointers address storage the host owns, borrowed for the duration of the call; the
+ * application copies whatever it keeps.
+ *
+ * # Ordering
+ * The host orders the call so that state the application wrote during it is visible within every
+ * `nsgi_open_connection` and `nsgi_close_mount` call that receives the returned context.
+ */
+typedef int32_t (*NsgiOpenMount)(const struct NsgiSetting *settings,
+                                 size_t settings_len,
+                                 void **out_mount_ctx);
+
+/**
  * The canonical type signature of the application's connection open function.
  *
  * Every NSGI application provides a C ABI function with this signature:
  *
  * ```rust,ignore
  * #[no_mangle]
- * pub unsafe extern "C" fn nsgi_open_connection() -> *mut c_void { ... }
+ * pub unsafe extern "C" fn nsgi_open_connection(mount_ctx: *mut c_void) -> *mut c_void { ... }
  * ```
  *
- * The host calls it at most once for each transport connection it terminates. A host without
- * transport connections treats each request as arriving on a connection of its own.
+ * The host calls it at most once for each pair of a mount and a transport connection it
+ * terminates. `mount_ctx` is the context `nsgi_open_mount` wrote for the mount, passed back
+ * unchanged. A host without transport connections treats each request as arriving on a connection
+ * of its own.
  *
  * # Ordering
- * The call returns before any `nsgi_handle` call for a request on that connection begins. The host
- * orders it so that state the application wrote during it is visible within every `nsgi_handle`
- * and `nsgi_close_connection` call that receives the returned context.
+ * The call returns before any `nsgi_handle` call that receives the returned context begins. The
+ * host orders it so that state the application wrote during it is visible within every
+ * `nsgi_handle` and `nsgi_close_connection` call that receives the returned context.
  */
-typedef void *(*NsgiOpenConnection)(void);
+typedef void *(*NsgiOpenConnection)(void *mount_ctx);
 
 /**
  * A transport address in binary form.
@@ -698,8 +766,8 @@ typedef struct NsgiRequest {
   size_t vars_len;
   /**
    * Opaque application connection context pointer, possibly null, returned by
-   * `nsgi_open_connection` for the connection the request arrived on. The host does not
-   * dereference or free this.
+   * `nsgi_open_connection` for the mount serving the request and the connection it arrived on.
+   * The host does not dereference or free this.
    */
   void *connection_ctx;
   /**
@@ -909,10 +977,29 @@ typedef void (*NsgiFreeResponse)(const struct NsgiResponse*);
  * `nsgi_open_connection` returned, passed back unchanged.
  *
  * # Ordering
- * The call begins only once the connection has delivered its last request and every `nsgi_handle`
- * and `nsgi_free_response` call for its requests has returned. The host orders it so that state
- * the application wrote during those calls is visible within it.
+ * The call begins only once the connection has delivered its last request for the mount and every
+ * `nsgi_handle` and `nsgi_free_response` call for those requests has returned. The host orders it
+ * so that state the application wrote during those calls is visible within it.
  */
 typedef void (*NsgiCloseConnection)(void *connection_ctx);
+
+/**
+ * The canonical type signature of the application's mount close function.
+ *
+ * Every NSGI application provides a C ABI function with this signature:
+ *
+ * ```rust,ignore
+ * #[no_mangle]
+ * pub unsafe extern "C" fn nsgi_close_mount(mount_ctx: *mut c_void) { ... }
+ * ```
+ *
+ * The host calls it once for each `nsgi_open_mount` call that reported [`NSGI_OPEN_MOUNT_OK`].
+ * `mount_ctx` is the context that call wrote, passed back unchanged.
+ *
+ * # Ordering
+ * The call begins only once every `nsgi_close_connection` call for the mount has returned. The
+ * host orders it so that state the application wrote during those calls is visible within it.
+ */
+typedef void (*NsgiCloseMount)(void *mount_ctx);
 
 #endif  /* NSGI_H */
