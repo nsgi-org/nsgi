@@ -7,6 +7,7 @@ A language-agnostic gateway interface protocol over C ABI. This crate provides t
 | Type | Role |
 | ---- | ---- |
 | `NsgiAddr` | A transport address in binary form |
+| `NsgiVar` | A single host variable name/value pair |
 | `NsgiHeader` | A single HTTP header name/value pair |
 | `NsgiRequest` | HTTP request passed from host to application |
 | `NsgiResponse` | HTTP response passed from application to host |
@@ -15,7 +16,6 @@ A language-agnostic gateway interface protocol over C ABI. This crate provides t
 | `NsgiApp` | Type alias for the `nsgi_handle` entry point signature |
 | `NsgiFreeResponse` | Type alias for the `nsgi_free_response` cleanup signature |
 | `NsgiCloseConnection` | Type alias for the `nsgi_close_connection` connection close signature |
-| `NsgiGetVar` | Type alias for the host variable lookup carried on `NsgiRequest` |
 | `NsgiWake` | Type alias for the wakeup callback passed to `NsgiReadRequestBody`, `NsgiReadTunnel` and `NsgiReadResponseBody` |
 | `NsgiReadRequestBody` | Type alias for the host request body read callback carried on `NsgiRequest` |
 | `NsgiReadRequestTrailers` | Type alias for the host request trailers read callback carried on `NsgiRequest` |

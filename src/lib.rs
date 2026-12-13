@@ -47,8 +47,8 @@ pub const NSGI_SCHEME_UNKNOWN: u8 = 0;
 pub const NSGI_SCHEME_HTTP: u8 = 1;
 /// A TLS `https` hop the host terminated.
 pub const NSGI_SCHEME_HTTPS: u8 = 2;
-/// A scheme the host terminated but cannot represent here. A host reporting this supplies
-/// [`NsgiRequest::get_var`] and answers `request.scheme`.
+/// A scheme the host terminated but cannot represent here. A host reporting this carries
+/// `request.scheme` in [`NsgiRequest::vars`].
 pub const NSGI_SCHEME_OTHER: u8 = 3;
 
 /// An address the host cannot represent here, though the connection exists.
@@ -81,6 +81,22 @@ pub struct NsgiAddr {
     /// `path_len` of 0.
     pub path: *const u8,
     pub path_len: usize,
+}
+
+/// A single host variable name/value pair.
+///
+/// Carries connection and server metadata. Names are lowercase ASCII, dot-separated, and compared bytewise. A host leaves out a variable whose value it cannot report under the [field validity rule](crate#field-validity).
+///
+/// # Ownership
+/// These fields are borrowed from the host, and the application does not free them.
+#[repr(C)]
+pub struct NsgiVar {
+    /// Variable name bytes (e.g. `b"tls.version"`).
+    pub name: *const u8,
+    pub name_len: usize,
+    /// Variable value bytes; an empty value has a `value_len` of 0.
+    pub value: *const u8,
+    pub value_len: usize,
 }
 
 /// A single HTTP header name/value pair.
@@ -116,38 +132,6 @@ pub struct NsgiHeader {
 /// The [`NsgiRequest::content_length`] of a request that declares no length, such as a chunked
 /// request.
 pub const NSGI_CONTENT_LENGTH_UNKNOWN: u64 = u64::MAX;
-
-/// [`NsgiGetVar`] found the variable. A zero `*out_value_len` means a known but empty value.
-pub const NSGI_VAR_OK: i32 = 0;
-/// The host does not recognize the variable.
-pub const NSGI_VAR_UNKNOWN: i32 = 1;
-/// The lookup failed.
-pub const NSGI_VAR_ERROR: i32 = -1;
-
-/// The canonical type signature of the host's variable lookup callback.
-///
-/// Carries connection and server metadata such as `tls.version`, `tls.cipher`, `server.software`,
-/// `proxy_protocol.src_addr`. Names are lowercase ASCII, dot-separated, and compared bytewise.
-///
-/// `host_ctx` is [`NsgiRequest::host_ctx`] passed back unchanged. On [`NSGI_VAR_OK`] the host
-/// writes a pointer and length borrowed for the duration of the `nsgi_handle` call, or, for a call
-/// made after that return, until the next `get_var` call for the same request and never beyond the
-/// return of the request's last `nsgi_free_response` call; on any other status the out-parameters
-/// are left untouched.
-///
-/// The application may call it after handing over the response, on the window
-/// [`NsgiReadRequestBody`] describes.
-///
-/// Returns one of the `NSGI_VAR_*` statuses. A host that cannot report a value meeting the [field validity rule](crate#field-validity) returns [`NSGI_VAR_ERROR`].
-pub type NsgiGetVar = Option<
-    unsafe extern "C" fn(
-        host_ctx: *mut c_void,
-        name: *const u8,
-        name_len: usize,
-        out_value: *mut *const u8,
-        out_value_len: *mut usize,
-    ) -> i32,
->;
 
 /// The canonical type signature of the wakeup callback passed to a body or tunnel read callback.
 ///
@@ -425,6 +409,9 @@ pub struct NsgiRequest {
     pub peer: *const NsgiAddr,
     /// The local address the connection was accepted on. Null when the host has none.
     pub local: *const NsgiAddr,
+    /// Host variables, each name at most once. Null when `vars_len` is 0.
+    pub vars: *const NsgiVar,
+    pub vars_len: usize,
     /// Opaque application connection context pointer, possibly null, returned by
     /// `nsgi_open_connection` for the connection the request arrived on. The host does not
     /// dereference or free this.
@@ -467,9 +454,6 @@ pub struct NsgiRequest {
     /// Opaque host context pointer, possibly null. The application does not dereference or free
     /// this.
     pub host_ctx: *mut c_void,
-    /// Host variable lookup, receiving `host_ctx` unchanged. `None` when the host supplies no
-    /// variables.
-    pub get_var: NsgiGetVar,
     /// Request body delivery, receiving `host_ctx` unchanged. The host supplies it for every
     /// request, including one that carries no body.
     pub read_body: NsgiReadRequestBody,
