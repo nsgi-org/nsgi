@@ -22,6 +22,16 @@
 //! report outcomes that are not failures; negative values report errors, and a negative value no
 //! status list enumerates is reserved.
 //!
+//! ## Call kinds
+//!
+//! No call needs an answer that only its callee can give, so none costs a blocking round trip when
+//! the callee runs in another process. Every call is one of three kinds:
+//!
+//! - A notification, which may be answered with any result its callee could report.
+//! - A query, which can be answered from its arguments and from what the caller's side has already
+//!   received.
+//! - A read, which may report that it would wait, and then wakes the caller once it would not.
+//!
 //! ## Callback safety
 //!
 //! Unwinding across a callback boundary is Undefined Behavior; an implementation catches its own
