@@ -716,6 +716,16 @@ pub struct NsgiPending {
 /// references to it or any of its fields after returning, whichever status it returns.
 /// `connection_ctx`, `host_ctx` and the callbacks are values rather than borrowed memory, so an
 /// application that copied them out goes on using them afterwards.
+///
+/// # Ordering
+/// The call may come from any thread, including the one that delivers the request's bytes, so it
+/// does not wait: every [`NsgiRequest::read_body`] or [`NsgiRequest::read_tunnel`] call the
+/// application makes within it passes a `wake`, and it waits for nothing else. An application that
+/// needs to wait does so after returning [`NSGI_HANDLE_PENDING`].
+///
+/// # Host obligations
+/// A host may treat a [`NsgiRequest::read_body`] or [`NsgiRequest::read_tunnel`] call that
+/// `nsgi_handle` makes with no `wake` as though its read timeout had fired, rather than wait.
 pub type NsgiApp = unsafe extern "C" fn(
     req: *const NsgiRequest,
     out_res: *mut NsgiResponse,
