@@ -20,8 +20,8 @@
 #define NSGI_SCHEME_HTTPS 2
 
 /**
- * A scheme the host terminated but cannot represent here. A host reporting this supplies
- * [`NsgiRequest::get_var`] and answers `request.scheme`.
+ * A scheme the host terminated but cannot represent here. A host reporting this carries
+ * `request.scheme` in [`NsgiRequest::vars`].
  */
 #define NSGI_SCHEME_OTHER 3
 
@@ -50,21 +50,6 @@
  * request.
  */
 #define NSGI_CONTENT_LENGTH_UNKNOWN UINT64_MAX
-
-/**
- * [`NsgiGetVar`] found the variable. A zero `*out_value_len` means a known but empty value.
- */
-#define NSGI_VAR_OK 0
-
-/**
- * The host does not recognize the variable.
- */
-#define NSGI_VAR_UNKNOWN 1
-
-/**
- * The lookup failed.
- */
-#define NSGI_VAR_ERROR -1
 
 /**
  * A chunk is available. A zero-length chunk is not a legal success.
@@ -262,6 +247,27 @@ typedef struct NsgiAddr {
 } NsgiAddr;
 
 /**
+ * A single host variable name/value pair.
+ *
+ * Carries connection and server metadata. Names are lowercase ASCII, dot-separated, and compared bytewise. A host leaves out a variable whose value it cannot report under the [field validity rule](crate#field-validity).
+ *
+ * # Ownership
+ * These fields are borrowed from the host, and the application does not free them.
+ */
+typedef struct NsgiVar {
+  /**
+   * Variable name bytes (e.g. `b"tls.version"`).
+   */
+  const uint8_t *name;
+  size_t name_len;
+  /**
+   * Variable value bytes; an empty value has a `value_len` of 0.
+   */
+  const uint8_t *value;
+  size_t value_len;
+} NsgiVar;
+
+/**
  * A single HTTP header name/value pair.
  *
  * # Header names
@@ -295,29 +301,6 @@ typedef struct NsgiHeader {
   const uint8_t *value;
   size_t value_len;
 } NsgiHeader;
-
-/**
- * The canonical type signature of the host's variable lookup callback.
- *
- * Carries connection and server metadata such as `tls.version`, `tls.cipher`, `server.software`,
- * `proxy_protocol.src_addr`. Names are lowercase ASCII, dot-separated, and compared bytewise.
- *
- * `host_ctx` is [`NsgiRequest::host_ctx`] passed back unchanged. On [`NSGI_VAR_OK`] the host
- * writes a pointer and length borrowed for the duration of the `nsgi_handle` call, or, for a call
- * made after that return, until the next `get_var` call for the same request and never beyond the
- * return of the request's last `nsgi_free_response` call; on any other status the out-parameters
- * are left untouched.
- *
- * The application may call it after handing over the response, on the window
- * [`NsgiReadRequestBody`] describes.
- *
- * Returns one of the `NSGI_VAR_*` statuses. A host that cannot report a value meeting the [field validity rule](crate#field-validity) returns [`NSGI_VAR_ERROR`].
- */
-typedef int32_t (*NsgiGetVar)(void *host_ctx,
-                              const uint8_t *name,
-                              size_t name_len,
-                              const uint8_t **out_value,
-                              size_t *out_value_len);
 
 /**
  * The canonical type signature of the wakeup callback passed to a body or tunnel read callback.
@@ -702,6 +685,11 @@ typedef struct NsgiRequest {
    */
   const struct NsgiAddr *local;
   /**
+   * Host variables, each name at most once. Null when `vars_len` is 0.
+   */
+  const struct NsgiVar *vars;
+  size_t vars_len;
+  /**
    * Opaque application connection context pointer, possibly null, returned by
    * `nsgi_open_connection` for the connection the request arrived on. The host does not
    * dereference or free this.
@@ -761,11 +749,6 @@ typedef struct NsgiRequest {
    * this.
    */
   void *host_ctx;
-  /**
-   * Host variable lookup, receiving `host_ctx` unchanged. `None` when the host supplies no
-   * variables.
-   */
-  NsgiGetVar get_var;
   /**
    * Request body delivery, receiving `host_ctx` unchanged. The host supplies it for every
    * request, including one that carries no body.
