@@ -469,7 +469,7 @@ typedef int32_t (*NsgiReadTunnel)(void *host_ctx,
  * passed back unchanged. `headers` is null when `headers_len` is 0; the host leaves out any
  * `content-length` it carries.
  *
- * Returns one of the `NSGI_INFORM_*` statuses. A host treats a status outside `100..=199`, a 101, which only a final response carries to switch to a tunnel (see [`NsgiReadTunnel`]), and an interim response breaking the [field validity rule](crate#field-validity) or carrying a header that governs the connection, as [`NsgiResponse::headers`] lists them, as [`NSGI_INFORM_ERROR_INVALID`]. A call made once the final response has reached the host, through the out-parameter or through [`NsgiRequest::respond`], reports [`NSGI_INFORM_ERROR_RESPONDED`].
+ * Returns one of the `NSGI_INFORM_*` statuses. A host treats a status outside `100..=199`, a 100, which the host itself sends to answer `Expect: 100-continue` (see [`NsgiReadRequestBody`]), a 101, which only a final response carries to switch to a tunnel (see [`NsgiReadTunnel`]), and an interim response breaking the [field validity rule](crate#field-validity) or carrying a header that governs the connection, as [`NsgiResponse::headers`] lists them, as [`NSGI_INFORM_ERROR_INVALID`]. A call made once the final response has reached the host, through the out-parameter or through [`NsgiRequest::respond`], reports [`NSGI_INFORM_ERROR_RESPONDED`].
  *
  * # Lifetimes
  * The pointers address storage the application owns, borrowed for the duration of the call; the
@@ -481,8 +481,11 @@ typedef int32_t (*NsgiReadTunnel)(void *host_ctx,
  * `nsgi_free_response` call.
  *
  * # Host obligations
- * The host transmits the interim responses it accepts in the order of the calls. It may decline
- * any of them, and a call it discards reports [`NSGI_INFORM_DECLINED`].
+ * The host transmits the interim responses it accepts in the order of the calls. Of the calls
+ * reporting no `NSGI_INFORM_ERROR_*` status, it declines every one when
+ * [`NsgiRequest::can_inform`] is 0, and otherwise may decline only those carrying a 103 with no
+ * header other than `content-length`. A host that has abandoned the request may instead report
+ * [`NSGI_INFORM_OK`] for a call it discards.
  */
 typedef int32_t (*NsgiInform)(void *host_ctx,
                               uint16_t status,
@@ -675,6 +678,10 @@ typedef struct NsgiRequest {
    * HTTP minor version, 0 when the version is unknown or has no minor part.
    */
   uint8_t http_version_minor;
+  /**
+   * Nonzero when the host transmits interim responses for the request.
+   */
+  uint8_t can_inform;
   /**
    * The transport peer that opened the connection. Null when the host has no peer. Never
    * derived from `X-Forwarded-For` or `Forwarded`.
