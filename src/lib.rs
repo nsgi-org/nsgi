@@ -35,8 +35,8 @@
 //! ## Callback safety
 //!
 //! Unwinding across a callback boundary is Undefined Behavior; an implementation catches its own
-//! panics or builds with `panic = "abort"`. Calls for different requests or connections may run
-//! concurrently on any thread, so an implementation is reentrant and does not rely on
+//! panics or builds with `panic = "abort"`. Calls for different requests, connections or mounts may
+//! run concurrently on any thread, so an implementation is reentrant and does not rely on
 //! unsynchronized mutable state.
 //!
 //! ## Call ordering
@@ -428,8 +428,8 @@ pub struct NsgiRequest {
     pub vars: *const NsgiVar,
     pub vars_len: usize,
     /// Opaque application connection context pointer, possibly null, returned by
-    /// `nsgi_open_connection` for the connection the request arrived on. The host does not
-    /// dereference or free this.
+    /// `nsgi_open_connection` for the mount serving the request and the connection it arrived on.
+    /// The host does not dereference or free this.
     pub connection_ctx: *mut c_void,
     /// HTTP method bytes (e.g. `b"GET"`). The method is a token as RFC 9110 defines it.
     pub method: *const u8,
@@ -629,23 +629,81 @@ pub struct NsgiResponse {
     pub read_trailers: NsgiReadResponseTrailers,
 }
 
+/// A single mount setting name/value pair.
+///
+/// Carries a setting of a mount, which [`NsgiOpenMount`] receives. Names are lowercase ASCII, dot-separated, and compared bytewise. A host does not call `nsgi_open_mount` for a mount with a setting whose name breaks this rule or whose value breaks the [field validity rule](crate#field-validity).
+///
+/// # Ownership
+/// These fields are borrowed from the host, and the application does not free them.
+#[repr(C)]
+pub struct NsgiSetting {
+    /// Setting name bytes.
+    pub name: *const u8,
+    pub name_len: usize,
+    /// Setting value bytes; an empty value has a `value_len` of 0.
+    pub value: *const u8,
+    pub value_len: usize,
+}
+
+/// The application accepted the mount and wrote its context.
+pub const NSGI_OPEN_MOUNT_OK: i32 = 0;
+/// The application refused the mount, and the host makes no other call for it.
+pub const NSGI_OPEN_MOUNT_ERROR: i32 = -1;
+
+/// The canonical type signature of the application's mount open function.
+///
+/// Every NSGI application provides a C ABI function with this signature:
+///
+/// ```rust,ignore
+/// #[no_mangle]
+/// pub unsafe extern "C" fn nsgi_open_mount(
+///     settings: *const NsgiSetting,
+///     settings_len: usize,
+///     out_mount_ctx: *mut *mut c_void,
+/// ) -> i32 { ... }
+/// ```
+///
+/// The host calls it once for each mount, a place in its configuration that serves requests through
+/// the application, before any other call for that mount. A host without mounts treats the
+/// application as mounted once. `settings` carries the mount's settings, each name at most once,
+/// and is null when `settings_len` is 0. On [`NSGI_OPEN_MOUNT_OK`] the application writes an opaque
+/// mount context pointer, possibly null, which the host does not dereference or free; on any other
+/// status the out-parameter is left untouched.
+///
+/// Returns one of the `NSGI_OPEN_MOUNT_*` statuses.
+///
+/// # Lifetimes
+/// The pointers address storage the host owns, borrowed for the duration of the call; the
+/// application copies whatever it keeps.
+///
+/// # Ordering
+/// The host orders the call so that state the application wrote during it is visible within every
+/// `nsgi_open_connection` and `nsgi_close_mount` call that receives the returned context.
+pub type NsgiOpenMount = unsafe extern "C" fn(
+    settings: *const NsgiSetting,
+    settings_len: usize,
+    out_mount_ctx: *mut *mut c_void,
+) -> i32;
+
 /// The canonical type signature of the application's connection open function.
 ///
 /// Every NSGI application provides a C ABI function with this signature:
 ///
 /// ```rust,ignore
 /// #[no_mangle]
-/// pub unsafe extern "C" fn nsgi_open_connection() -> *mut c_void { ... }
+/// pub unsafe extern "C" fn nsgi_open_connection(mount_ctx: *mut c_void) -> *mut c_void { ... }
 /// ```
 ///
-/// The host calls it at most once for each transport connection it terminates. A host without
-/// transport connections treats each request as arriving on a connection of its own.
+/// The host calls it at most once for each pair of a mount and a transport connection it
+/// terminates. `mount_ctx` is the context `nsgi_open_mount` wrote for the mount, passed back
+/// unchanged. A host without transport connections treats each request as arriving on a connection
+/// of its own.
 ///
 /// # Ordering
-/// The call returns before any `nsgi_handle` call for a request on that connection begins. The host
-/// orders it so that state the application wrote during it is visible within every `nsgi_handle`
-/// and `nsgi_close_connection` call that receives the returned context.
-pub type NsgiOpenConnection = unsafe extern "C" fn() -> *mut c_void;
+/// The call returns before any `nsgi_handle` call that receives the returned context begins. The
+/// host orders it so that state the application wrote during it is visible within every
+/// `nsgi_handle` and `nsgi_close_connection` call that receives the returned context.
+pub type NsgiOpenConnection = unsafe extern "C" fn(mount_ctx: *mut c_void) -> *mut c_void;
 
 /// The response is in the response out-parameter and the request is complete.
 pub const NSGI_HANDLE_DONE: i32 = 0;
@@ -769,7 +827,24 @@ pub type NsgiFreeResponse = unsafe extern "C" fn(*const NsgiResponse);
 /// `nsgi_open_connection` returned, passed back unchanged.
 ///
 /// # Ordering
-/// The call begins only once the connection has delivered its last request and every `nsgi_handle`
-/// and `nsgi_free_response` call for its requests has returned. The host orders it so that state
-/// the application wrote during those calls is visible within it.
+/// The call begins only once the connection has delivered its last request for the mount and every
+/// `nsgi_handle` and `nsgi_free_response` call for those requests has returned. The host orders it
+/// so that state the application wrote during those calls is visible within it.
 pub type NsgiCloseConnection = unsafe extern "C" fn(connection_ctx: *mut c_void);
+
+/// The canonical type signature of the application's mount close function.
+///
+/// Every NSGI application provides a C ABI function with this signature:
+///
+/// ```rust,ignore
+/// #[no_mangle]
+/// pub unsafe extern "C" fn nsgi_close_mount(mount_ctx: *mut c_void) { ... }
+/// ```
+///
+/// The host calls it once for each `nsgi_open_mount` call that reported [`NSGI_OPEN_MOUNT_OK`].
+/// `mount_ctx` is the context that call wrote, passed back unchanged.
+///
+/// # Ordering
+/// The call begins only once every `nsgi_close_connection` call for the mount has returned. The
+/// host orders it so that state the application wrote during those calls is visible within it.
+pub type NsgiCloseMount = unsafe extern "C" fn(mount_ctx: *mut c_void);
