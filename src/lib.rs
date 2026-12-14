@@ -37,7 +37,9 @@
 //! Unwinding across a callback boundary is Undefined Behavior; an implementation catches its own
 //! panics or builds with `panic = "abort"`. Calls for different requests, connections or mounts may
 //! run concurrently on any thread, so an implementation is reentrant and does not rely on
-//! unsynchronized mutable state.
+//! unsynchronized mutable state. A call the host makes may come from a thread that serves other
+//! requests, so the application does not wait within it unless the call's own documentation says
+//! otherwise.
 //!
 //! ## Call ordering
 //!
@@ -677,8 +679,9 @@ pub const NSGI_OPEN_MOUNT_ERROR: i32 = -1;
 /// application copies whatever it keeps.
 ///
 /// # Ordering
-/// The host orders the call so that state the application wrote during it is visible within every
-/// `nsgi_open_connection` and `nsgi_close_mount` call that receives the returned context.
+/// The call comes from a thread that serves no request, so it may wait. The host orders it so that
+/// state the application wrote during it is visible within every `nsgi_open_connection` and
+/// `nsgi_close_mount` call that receives the returned context.
 pub type NsgiOpenMount = unsafe extern "C" fn(
     settings: *const NsgiSetting,
     settings_len: usize,
@@ -726,8 +729,7 @@ pub const NSGI_HANDLE_PENDING: i32 = 1;
 /// detected the condition earlier makes it once that return has happened.
 ///
 /// It never runs concurrently with the request's `respond` call and never follows one, so a
-/// `respond` call may be waiting on it: it does not wait on anything that path holds, and does not
-/// itself call `respond`.
+/// `respond` call may be waiting on it: it does not itself call `respond`.
 ///
 /// The host orders the call so that state the host wrote before making it is visible within it.
 /// Against the application's own work on the request it is not ordered at all.
@@ -776,10 +778,9 @@ pub struct NsgiPending {
 /// application that copied them out goes on using them afterwards.
 ///
 /// # Ordering
-/// The call may come from any thread, including the one that delivers the request's bytes, so it
-/// does not wait: every [`NsgiRequest::read_body`] or [`NsgiRequest::read_tunnel`] call the
-/// application makes within it passes a `wake`, and it waits for nothing else. An application that
-/// needs to wait does so after returning [`NSGI_HANDLE_PENDING`].
+/// Every [`NsgiRequest::read_body`] or [`NsgiRequest::read_tunnel`] call the application makes
+/// within it passes a `wake`. An application that needs to wait does so after returning
+/// [`NSGI_HANDLE_PENDING`].
 ///
 /// # Host obligations
 /// A host may treat a [`NsgiRequest::read_body`] or [`NsgiRequest::read_tunnel`] call that
@@ -845,6 +846,7 @@ pub type NsgiCloseConnection = unsafe extern "C" fn(connection_ctx: *mut c_void)
 /// `mount_ctx` is the context that call wrote, passed back unchanged.
 ///
 /// # Ordering
-/// The call begins only once every `nsgi_close_connection` call for the mount has returned. The
-/// host orders it so that state the application wrote during those calls is visible within it.
+/// The call comes from a thread that serves no request, so it may wait. It begins only once every
+/// `nsgi_close_connection` call for the mount has returned. The host orders it so that state the
+/// application wrote during those calls is visible within it.
 pub type NsgiCloseMount = unsafe extern "C" fn(mount_ctx: *mut c_void);
